@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Connect Diagrid · Off the Record</title>
+  <style>
+    body {
+      background: #111113;
+      color: #faf9f8;
+      font: 15px system-ui;
+      max-width: 480px;
+      margin: 10vh auto;
+      padding: 24px;
+    }
+    label {
+      display: block;
+      margin: 20px 0;
+      color: #c5c5ce;
+    }
+    input,
+    button {
+      box-sizing: border-box;
+      width: 100%;
+      padding: 14px;
+      border-radius: 9px;
+      background: #202024;
+      margin: 6px 0;
+      color: white;
+      border: 1px solid #38383f;
+    }
+    button {
+      background: #ff5a44;
+      color: #111;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    a {
+      color: #f97c63;
+    }
+    p {
+      color: #bdbcc3;
+    }
+  </style>
+  <h1>Connect Diagrid</h1>
+  <p>Use your app's authentication details. Credentials stay on this device.</p>
+  <form autocomplete="off">
+    <label>App ID<input required name="DAPR_APP_ID" value="off-the-record" /></label>
+    <label>HTTP endpoint<input required name="DAPR_HTTP_ENDPOINT" /></label>
+    <label>gRPC endpoint<input required name="DAPR_GRPC_ENDPOINT" /></label>
+    <label
+      >API token<input type="password" required name="DAPR_API_TOKEN" autocomplete="new-password"
+    /></label>
+    <button>Save connection</button>
+  </form>
+  <p id="feedback" role="status"></p>
+  <a href="/">Return to campaign</a>
+  <script>
+    document.querySelector('form').onsubmit = async (e) => {
+      e.preventDefault()
+      const form = e.currentTarget
+      const response = await fetch('/api/diagrid', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-OTR': '1' },
+        body: JSON.stringify(Object.fromEntries(new FormData(form))),
+      })
+      const result = await response.json()
+      form.reset()
+      document.querySelector('#feedback').textContent = result.saved
+        ? 'Connection saved on this device.'
+        : result.detail
+    }
+  </script>
+</html>

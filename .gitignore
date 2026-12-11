@@ -1,0 +1,17 @@
+.env*
+!.env.example
+.venv/
+.otr/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+diagrid.config
+*.pyc
+*.log
+*.sqlite*
+*.zip
+Off-the-Record-replay.html
+Off-the-Record-Rillio.html
+*.rl/
+# Presenter notes include machine-specific rehearsal links.
+/DEMO.md

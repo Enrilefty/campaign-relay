@@ -1,0 +1,38 @@
+{
+  "film": [
+    {
+      "say": "What would you do with a little more room to think?",
+      "headline": "Room to think.",
+      "scene": "dive"
+    },
+    {
+      "say": "With Glide, your team can work ten times faster.",
+      "headline": "10× faster.",
+      "scene": "speed"
+    },
+    {
+      "say": "Bring your projects, conversations and decisions into one shared space.",
+      "headline": "One shared space.",
+      "scene": "canopy"
+    },
+    {
+      "say": "Glide. Find your flow.",
+      "headline": "Find your flow.",
+      "scene": "end"
+    }
+  ],
+  "spot": [
+    {
+      "say": "This episode of In Orbit is brought to you by Glide."
+    },
+    {
+      "say": "What used to take your team ten hours, now takes just one."
+    },
+    {
+      "say": "Keep projects and conversations together, with ten integrations for the tools you already use."
+    },
+    {
+      "say": "Head to Glide dot example to get started."
+    }
+  ]
+}
