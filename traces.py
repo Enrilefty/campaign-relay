@@ -42,16 +42,16 @@ def make_trace(job):
     """Use event timestamps and deterministic IDs so even a crash before an activity ACK is observable."""
     export = ExportTraceServiceRequest()
     resource = export.resource_spans.add()
-    resource.resource.attributes.extend(attrs({"service.name": "off-the-record"}))
+    resource.resource.attributes.extend(attrs({"service.name": "campaign-relay"}))
     scope = resource.scope_spans.add()
-    scope.scope.name = "off-the-record"
+    scope.scope.name = "campaign-relay"
     session = job["id"]
 
     def add(key, parent, name, start, end, fields, failed=False):
         tags = {
             "session.id": session,
             "gen_ai.conversation.id": session,
-            "gen_ai.agent.name": "Off the Record",
+            "gen_ai.agent.name": "Campaign Relay",
             "workflow.engine": job["engine"],
             "workflow.id": session,
             **fields,

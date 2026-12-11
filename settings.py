@@ -37,7 +37,7 @@ def save_credentials(data):
     if os.name == "nt":
         import win32crypt
 
-        raw = win32crypt.CryptProtectData(raw, "Off the Record", None, None, None, 0)
+        raw = win32crypt.CryptProtectData(raw, "Campaign Relay", None, None, None, 0)
     tmp = CONFIG.with_suffix(".new")
     with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_TRUNC | os.O_CREAT, 0o600), "wb") as handle:
         handle.write(raw)

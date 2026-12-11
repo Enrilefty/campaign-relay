@@ -1,4 +1,4 @@
-"""Off the Record. The UI runs independently from the interruptible worker."""
+"""Campaign Relay. The UI runs independently from the interruptible worker."""
 
 import hashlib
 import io

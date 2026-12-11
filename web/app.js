@@ -264,7 +264,7 @@ function brandArt(k, lines, version) {
 }
 function topbar() {
   const logo =
-    '<button class="brand" data-do="assets"><img alt="" src="/web/mark.svg">Off the Record</button>'
+    '<button class="brand" data-do="assets"><img alt="" src="/web/mark.svg">Campaign Relay</button>'
   if (!presenter)
     return `<header><div class="nav clientNav wrap">${logo}
       ${button('history', 'My campaigns', 'History', 'soft')}</div></header>`

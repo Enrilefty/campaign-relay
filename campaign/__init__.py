@@ -1,1 +1,1 @@
-"""Off the Record's controlled launch campaign."""
+"""Campaign Relay's controlled launch campaign."""

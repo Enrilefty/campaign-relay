@@ -1,6 +1,6 @@
-# Off the Record
+# Campaign Relay
 
-Off the Record helps marketing teams withdraw a claim from a campaign. A reviewer approves the matches, then a worker rebuilds the affected video, audio, images and text. The ZIP contains revised files alongside unchanged originals.
+Campaign Relay builds marketing campaigns and helps teams withdraw claims across video, audio, ads, email and landing pages. A reviewer approves the matches, then a worker rebuilds the affected video, audio, images and text. The ZIP contains revised files alongside unchanged originals.
 
 What happens if the worker dies just after saving an edit? Diagrid resumes the workflow under the same run ID. The retried step checks a saved receipt and the file’s SHA-256 hash before deciding whether to render again. A partner ad that arrives during the interruption gets its own review.
 

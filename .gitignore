@@ -12,6 +12,8 @@ diagrid.config
 *.zip
 Off-the-Record-replay.html
 Off-the-Record-Rillio.html
+Campaign-Relay-replay.html
+Campaign-Relay-Rillio.html
 *.rl/
 # Presenter notes include machine-specific rehearsal links.
 /DEMO.md
