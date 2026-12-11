@@ -78,7 +78,6 @@ let campaign,
   brief,
   tab = 'assets',
   layout = 'grid',
-  auto = presenter,
   cloud = true,
   astra = false
 let selected = new Set(),
@@ -176,7 +175,16 @@ function spendPanel() {
   const recovered = run.log.filter((e) => e.kind === 'saved')
   const actual = sum(run.log.filter((e) => e.kind === 'purchase').map((e) => e.amount))
   const pct = (100 * spent) / spec.budget
-  const short = !building() && tab !== 'trace'
+  const short = !producing() && tab !== 'trace'
+  const extra = campaign.outputs[spec.keys.length]
+  const increase = Math.min(spec.unit, campaign.outputs.length * spec.unit - spec.budget)
+  const upgrade =
+    producing() && extra && increase > 0
+      ? `<div class="budgetUpgrade">
+          <span>Next asset <strong>${escape(asset(extra).name)}</strong> · ${spec.keys.length + 1} assets for a $${spec.budget + increase} budget</span>
+          ${button('increase_budget', `Add asset · +$${increase}`, 'Plus', 'soft', `data-id="${extra}"`)}
+        </div>`
+      : ''
   const summary = short
     ? `<button class="budgetLine" data-do="budget" aria-expanded="${showBudget}">
     ${icon('ShieldCheck', 16)}<b>Demo budget</b> $${spent} of $${spec.budget} spent
@@ -193,8 +201,27 @@ function spendPanel() {
    <div><small>Remaining</small><strong>$${spec.budget - spent}</strong></div>
    <div class="ok"><small>${kept ? 'Kept at first stop' : 'Duplicate charges'}</small><strong>$${kept || actual - spent}</strong></div>
    ${recovered.length ? `<p>${icon('ShieldCheck', 15)} ${escape(asset(recovered.at(-1).asset).name)} verified on retry · $0 extra · $${actual - spent} duplicate charges</p>` : ''}
+   ${upgrade}
    </div>`
   )
+}
+function failureButton(phase) {
+  if (!presenter) return ''
+  const build = phase === 'production'
+  const armed = build ? run.build_crash : run.edit_crash
+  const count = build
+    ? run.production.keys.length
+    : run.decision === 'approve' ? run.approved.length : selected.size
+  const saved = build ? Object.keys(run.purchases).length : revised().length
+  const scanning = !build && run.status === 'scanning'
+  if (!armed && !scanning && (count <= saved || (build && saved && count - saved === 1))) return ''
+  const label = armed
+    ? 'Cancel failure'
+    : !scanning && count - saved === 1
+      ? 'Fail after save'
+      : `Fail with 1 ${build ? 'asset' : 'edit'} left`
+  return button('stage_failure', label, 'CirclePause', 'soft stageFailure',
+    `data-id="${phase}" aria-pressed="${!!armed}" title="Stop the worker after saving progress, before it confirms the save."`)
 }
 function progressPanel() {
   const spec = run.production
@@ -212,8 +239,8 @@ function progressPanel() {
   return `<section class="statusPanel ${off ? 'interrupted' : 'building'}"><div class="statusText"><div class="statusTitle">${icon(off ? 'CirclePause' : 'LoaderCircle', 19)}
  ${off ? 'Production interrupted' : escape(run.step)}</div>
  <p>${off ? `${n} originals saved. Restart to finish the remaining ${spec.keys.length - n}.` : `${escape(spec.product)} · ${n} of ${spec.keys.length} created · Worker PID ${run.pid}`}</p></div>
- <div class="actions">${off ? button('restart', 'Restart worker', 'RotateCcw', 'primary') : button('interrupt', 'Stop worker', 'Square', 'danger')}</div></section>
- <div class="runMeta"><span>${run.build_crash ? `Simulated outage scheduled after ${spec.keys.length - 1} originals` : off && run.stop_cause === 'lost_ack' ? 'The charge was recorded before the worker could confirm completion.' : 'Artwork, narration and rendering'}</span><button data-do="trace">${run.id} ${icon('ArrowUpRight', 13)}</button></div>`
+ <div class="actions">${off ? button('restart', 'Restart worker', 'RotateCcw', 'primary') : failureButton('production') + button('interrupt', 'Stop now', 'Square', 'danger')}</div></section>
+ <div class="runMeta"><span class="${run.build_crash ? 'scheduledFailure' : ''}">${run.build_crash ? `Failure staged after ${Math.max(1, spec.keys.length - 1)} of ${spec.keys.length} saves · $${Math.max(1, spec.keys.length - 1) * spec.unit} recorded` : off && run.stop_cause === 'lost_ack' ? 'The charge was recorded before the worker could confirm completion.' : 'Artwork, narration and rendering'}</span><button data-do="trace">${run.id} ${icon('ArrowUpRight', 13)}</button></div>`
 }
 function buildQueue() {
   return `<div class="sectionLine"><h2>${presenter ? 'Production queue' : 'Your assets'}</h2>${presenter ? button('trace', 'Run trace', 'Activity', 'soft') : ''}</div>
@@ -325,11 +352,8 @@ function actionPanel() {
     summary = 'Checking new arrivals before approval'
   } else if (status === 'review') {
     summary = reviewSummary()
-    const outage = presenter
-      ? `<label class="switch" title="Stop the worker after saving a file, before confirming completion."><input type="checkbox" id="auto" ${auto ? 'checked' : ''}><i></i>Simulate outage</label>`
-      : ''
     controls =
-      outage +
+      failureButton('edits') +
       pause +
       button('cancel', 'Cancel', '', 'soft') +
       button(
@@ -341,22 +365,26 @@ function actionPanel() {
         'primary',
       )
     note =
-      presenter && auto && selected.size
-        ? 'Simulate losing the worker after ' +
-          (selected.has('film') ? 'the video' : 'a file') +
-          ' is saved but before confirmation.'
+      presenter && run.edit_crash && selected.size
+        ? `Failure staged after saving ${Math.max(1, selected.size - 1)} of ${selected.size} edits. Approve to start.`
         : selected.size
           ? 'Only selected assets will change. You can come back to approve later.'
           : 'No edits selected. The originals will stay unchanged.'
   } else if (active.includes(status)) {
     const canPause = status === 'scanning' && run.decision === 'pending'
+    const canStage = !run.sealed && (canPause || (status === 'repairing' && run.decision === 'approve'))
     controls =
-      (canPause ? pause : '') + (presenter ? button('interrupt', 'Stop worker', 'Square', 'danger') : '')
+      (canStage ? failureButton('edits') : '') +
+      (canPause ? pause : '') + (presenter ? button('interrupt', 'Stop now', 'Square', 'danger') : '')
     note = presenter
       ? `${revised().length} saved · ${Object.keys(run.checkpoints).length} steps recorded · PID ${run.pid}`
       : canPause
         ? 'You can close this tab. We’ll wait for approval before editing.'
         : 'You can close this tab and return through My campaigns.'
+    if (presenter && run.edit_crash)
+      note = canPause
+        ? 'Failure staged for the approved edits. The scan will finish normally.'
+        : `Failure staged · ${revised().length} of ${run.approved.length} edits saved`
   } else if (status === 'interrupted') {
     const incoming = run.assets.includes('late') && !run.checked.includes('late')
     summary = presenter ? 'Worker interrupted' : 'Work interrupted'
@@ -848,15 +876,13 @@ function update(job) {
   if (job.status === 'draft' && old?.status !== 'draft') {
     if (!presenter || tab !== 'trace') tab = 'assets'
     generated = job.edition
-    brief = job.brief
-    auto = presenter && !job.log.some((e) => e.kind === 'crash')
+    if (isNew || !old?.edition?.seconds) brief = job.brief
     saveLocation()
   }
   if (isNew) {
     assetFilter = 'all'
     showBudget = false
     generated = job.edition ?? null
-    auto = presenter && !(job.production && job.log.some((e) => e.kind === 'crash'))
     brief = job.brief
     saveLocation()
   }
@@ -896,7 +922,7 @@ async function poll() {
   }
 }
 async function command(action) {
-  const args = action === 'approve' ? { auto: presenter && auto, selected: [...selected] } : {}
+  const args = action === 'approve' ? { selected: [...selected] } : {}
   if (action === 'resume') args.brief = $('#revisedBrief').value.trim()
   const next = await api('runs/' + run.id, { action, review_version: run.review_version || 0, ...args })
   if (action === 'resume') {
@@ -915,6 +941,20 @@ async function dispatch(action, id) {
     return
   }
   switch (action) {
+    case 'stage_failure': {
+      const enable = !(id === 'production' ? run.build_crash : run.edit_crash)
+      update(await api('runs/' + run.id, {
+        action, phase: id, auto: enable, review_version: run.review_version || 0,
+      }))
+      toast(enable ? 'Failure staged. You can cancel it before the save.' : 'Failure cancelled')
+      break
+    }
+    case 'increase_budget': {
+      const next = await api('runs/' + run.id, { action, asset: id })
+      update(next)
+      toast(`Budget increased to $${next.production.budget} · ${asset(id).name} added`)
+      break
+    }
     case 'follow':
       following = !following
       if (following) latestId = null
@@ -1003,7 +1043,6 @@ async function dispatch(action, id) {
         generated = null
         brief = campaign.brief
       }
-      auto = presenter
       run = null
       tab = 'assets'
       selected.clear()
@@ -1108,10 +1147,6 @@ document.addEventListener('input', (e) => {
     brief = e.target.value
     resizeInput()
   }
-  if (e.target.id === 'auto') {
-    auto = e.target.checked
-    paint()
-  }
 })
 document.addEventListener('keydown', (e) => {
   if (showingId && dialog.open && !e.target.closest('input,textarea,video,audio,select')) {
@@ -1185,7 +1220,6 @@ function useEdition(ed) {
   run = null
   lastRevision = -1
   selected.clear()
-  auto = presenter
   generated = ed
   brief = ed?.brief ?? campaign.brief
   tab = 'assets'
@@ -1204,7 +1238,7 @@ function productionForm() {
     <label>Detail to keep <small>Optional</small><input id="newKeep" maxlength="100" placeholder="40 mm drivers"></label></div>
     <div class="allocation"><label>Demo budget ($)<input id="amount" type="number" step="1" value="60" min="${rate}" max="${options.length * rate}"></label>
     <div><strong id="calculation"></strong><p id="allocated"></p></div></div>
-    ${presenter ? `<label class="switch prodTest"><input type="checkbox" id="buildCrash" checked><i></i><span id="crashText"></span></label>` : ''}
+    ${presenter ? `<label class="switch prodTest"><input type="checkbox" id="buildCrash"><i></i><span id="crashText"></span></label>` : ''}
     <p class="muted">Each asset uses $${rate} of the demo budget. OpenAI bills model usage separately.</p>
     <div id="buildError" role="status"></div>${button('produce', 'Generate campaign', 'Sparkles', 'primary')}
  </div>`
@@ -1256,7 +1290,6 @@ async function startProduction() {
     const job = await api('runs', { product: payload, cloud, astra: true })
     dialog.close()
     selected.clear()
-    auto = presenter && !payload.crash
     tab = presenter ? 'trace' : 'assets'
     update(job)
   } catch (err) {

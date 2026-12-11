@@ -156,6 +156,41 @@
   font-size: 21px;
   font-variant-numeric: tabular-nums;
 }
+.budgetUpgrade {
+  width: 100%;
+  border-top: 1px solid var(--line);
+  padding-top: 11px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.budgetUpgrade strong {
+  font-size: inherit;
+  color: #fafafa;
+}
+.budgetUpgrade .soft {
+  color: var(--green);
+  background: #73ebb50a;
+  border-color: #73ebb52c;
+}
+.statusPanel .stageFailure,
+.runMeta > span.scheduledFailure {
+  color: #ffcd88;
+}
+.statusPanel .stageFailure {
+  background: #ffaa440c;
+  border-color: #ffaa4436;
+}
+.statusPanel .stageFailure:hover,
+.statusPanel .stageFailure[aria-pressed='true'] {
+  background: #ffb46222;
+  border-color: #ffbe6390;
+}
 .spend p {
   display: flex;
   align-items: center;

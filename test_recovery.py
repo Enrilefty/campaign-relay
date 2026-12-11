@@ -61,7 +61,13 @@ class RecoveryTest(TestCase):
 
     def begin(self, brief=media.BRIEF, edition_id=None):
         response = self.client.post(
-            "/api/runs", json={"brief": brief, "cloud": False, "astra": False, "edition_id": edition_id}
+            "/api/runs",
+            json={
+                "brief": brief,
+                "cloud": False,
+                "astra": False,
+                "edition_id": edition_id,
+            },
         )
         self.assertEqual(response.status_code, 200)
         self.run_id = response.json()["id"]
@@ -78,7 +84,8 @@ class RecoveryTest(TestCase):
         self.assertEqual(self.client.get("/api/editions/" + ed["id"]).json(), ed)
         prefix = "/files/" + ed["id"] + "/"
         self.assertNotEqual(
-            self.client.get(prefix + "spot").content, self.client.get("/files/original/spot").content
+            self.client.get(prefix + "spot").content,
+            self.client.get("/files/original/spot").content,
         )
         job = self.begin(ed["brief"], ed["id"])
         self.assertEqual(set(job["plan"]), {"film", "spot", "poster", "post", "site"})
@@ -116,7 +123,10 @@ class RecoveryTest(TestCase):
         self.assertTrue(all(media.digest(media.original_path(k)) == v for k, v in self.originals.items()))
         bundle = ZipFile(io.BytesIO(self.client.get(self.run_url + "/export").content))
         self.assertEqual(len(bundle.namelist()), 7)
-        self.assertEqual(hashlib.sha256(bundle.read("email.html")).hexdigest(), self.originals["email"])
+        self.assertEqual(
+            hashlib.sha256(bundle.read("email.html")).hexdigest(),
+            self.originals["email"],
+        )
         self.assertNotIn(b"half a day", bundle.read("site.html"))
         self.assertIn(b"Quick answers", bundle.read("site.html"))
         self.assertEqual(bundle.read("site.html").count(b"<summary>"), 2)
@@ -125,7 +135,8 @@ class RecoveryTest(TestCase):
         self.assertNotIn(b"ten hours", bundle.read("post.txt"))
         for k, receipt in job["receipts"].items():
             self.assertEqual(
-                hashlib.sha256(bundle.read(media.original_path(k).name)).hexdigest(), receipt["sha"]
+                hashlib.sha256(bundle.read(media.original_path(k).name)).hexdigest(),
+                receipt["sha"],
             )
         with wave.open(io.BytesIO(bundle.read("spot.wav"))) as audio:
             self.assertAlmostEqual(
@@ -137,7 +148,10 @@ class RecoveryTest(TestCase):
             len(self.client.get("/files/" + self.run_id + "/spot?duplicate=1").content),
             len(bundle.read("spot.wav")),
         )
-        self.assertEqual(self.client.get("/files/" + self.run_id + "/spot").content, bundle.read("spot.wav"))
+        self.assertEqual(
+            self.client.get("/files/" + self.run_id + "/spot").content,
+            bundle.read("spot.wav"),
+        )
         film = ledger.path_for(self.run_id, "film.mp4")
         media.ffmpeg("-i", film, "-f", "null", "-")
         spans = traces.make_trace(job).resource_spans[0].scope_spans[0].spans
@@ -241,7 +255,10 @@ class RecoveryTest(TestCase):
         self.post("restart")
         review = self.wait("review")
         self.assertCountEqual(review["assets"], review["checked"])
-        self.assertEqual(review["checkpoints"]["review_campaign"], original["checkpoints"]["review_campaign"])
+        self.assertEqual(
+            review["checkpoints"]["review_campaign"],
+            original["checkpoints"]["review_campaign"],
+        )
         self.assertEqual(review["checkpoints"]["review_additions"], ["late"])
         self.assertIn("late", review["plan"])
         self.assertEqual(review["decision"], "pending")
@@ -252,13 +269,29 @@ class RecoveryTest(TestCase):
         self.assertEqual(list(done["receipts"]), ["poster"])
         self.assertEqual(sum(e["kind"] == "model" for e in done["log"]), 2)
 
-    @skipUnless(campaign_generator.available(), "Run setup_voice.py to exercise generation.")
-    def test_production_retry_preserves_budget(self):
+    def test_presenter_failure_before_final_edit(self):
+        reviewed = self.begin()
+        self.assertTrue(self.post("stage_failure", phase="edits", auto=True)["edit_crash"])
+        self.assertFalse(self.post("stage_failure", phase="edits", auto=False)["edit_crash"])
+        self.post("stage_failure", phase="edits", auto=True)
+        self.post("approve", selected=list(reviewed["plan"]))
+        killed = self.wait("interrupted")
+        self.assertEqual(len(killed["receipts"]), len(killed["approved"]) - 1)
+        self.assertNotIn("film", killed["receipts"])
+        self.assertFalse(killed["edit_crash"])
+        self.post("add")
+        self.post("restart")
+        done = self.wait("done")
+        self.assertEqual(done["attempts"]["apply_edit/spot"], 2)
+        self.assertEqual(done["attempts"]["apply_edit/film"], 1)
+        self.assertEqual(done["receipts"]["spot"], killed["receipts"]["spot"])
+        self.assertEqual(done["receipts"]["late"]["generation"], 2)
+        self.assertEqual(len(done["receipts"]), len(killed["approved"]) + 1)
+
+    def start_cached_production(self, budget, crash):
         from PIL import Image
 
-        for amount, count in ((10, 1), (29, 2), (60, 6), (85, 8), (120, 12)):
-            spec = production.plan(studio.Product(product="Test coffee", budget=amount, crash=True))
-            self.assertEqual(len(spec["keys"]), count)
+        spec = production.plan(studio.Product(product="Test coffee", budget=budget, crash=crash))
         folder = media.originals(spec)
         folder.mkdir(parents=True)
         concept = {k: "Fresh coffee" for k in studio.Concept.model_fields}
@@ -271,7 +304,8 @@ class RecoveryTest(TestCase):
             claim="24 cups",
         )
         studio.save_json(
-            folder / "concept.json", {"data": concept, "usage": {"model": "fixture", "input": 0, "output": 0}}
+            folder / "concept.json",
+            {"data": concept, "usage": {"model": "fixture", "input": 0, "output": 0}},
         )
         Image.new("RGB", (512, 512), "tan").save(folder / "hero.jpg")
         for sample in media.SOURCE.glob("*.wav"):
@@ -285,17 +319,71 @@ class RecoveryTest(TestCase):
                 json={
                     "cloud": False,
                     "astra": True,
-                    "product": {"product": "Test coffee", "budget": 120, "crash": True},
+                    "product": {
+                        "product": "Test coffee",
+                        "budget": budget,
+                        "crash": crash,
+                    },
                 },
             )
         self.assertEqual(response.status_code, 200)
         self.run_id = response.json()["id"]
         self.run_url = "/api/runs/" + self.run_id
+
+    @skipUnless(campaign_generator.available(), "Run setup_voice.py to exercise generation.")
+    def test_live_budget_additions_and_staged_failure(self):
+        self.start_cached_production(35, False)
+        self.post("stage_failure", phase="production", auto=True)
+        self.post("increase_budget", asset="email")
+        killed = self.wait("interrupted")
+        self.assertEqual(len(killed["purchases"]), 3)
+        self.assertEqual(killed["exit_code"], 82)
+        self.assertEqual(killed["production"]["budget"], 45)
+        self.post("increase_budget", asset="site")
+        self.assertEqual(
+            self.client.post(self.run_url, json={"action": "increase_budget", "asset": "site"}).status_code,
+            409,
+        )
+        self.post("restart")
+        draft = self.wait("draft")
+        self.assertEqual(len(draft["purchases"]), 5)
+        self.assertEqual(draft["purchases"]["poster"], killed["purchases"]["poster"])
+        self.assertEqual(draft["attempts"]["produce_asset/poster"], 2)
+        self.post("increase_budget", asset="post")
+        draft = self.wait("draft")
+        self.assertEqual(draft["production"]["keys"], list(studio.OUTPUTS[:6]))
+        self.assertEqual(draft["edition"]["budget"], 65)
+        self.assertEqual(draft["assets"], draft["edition"]["keys"])
+        self.assertEqual(draft["attempts"]["design"], 1)
+        self.assertEqual(sum(e.get("amount", 0) for e in draft["log"]), 60)
+        self.assertEqual(
+            len(ZipFile(io.BytesIO(self.client.get(self.run_url + "/export").content)).namelist()),
+            6,
+        )
+        self.post("cancel")
+        self.wait("cancelled")
+        self.assertEqual(
+            self.client.post(self.run_url, json={"action": "increase_budget", "asset": "story"}).status_code,
+            409,
+        )
+
+    @skipUnless(campaign_generator.available(), "Run setup_voice.py to exercise generation.")
+    def test_production_retry_preserves_budget(self):
+        for amount, count in ((10, 1), (29, 2), (60, 6), (85, 8), (120, 12)):
+            spec = production.plan(studio.Product(product="Test coffee", budget=amount, crash=True))
+            self.assertEqual(len(spec["keys"]), count)
+        self.start_cached_production(120, True)
         killed = self.wait("interrupted")
         self.assertEqual(len(killed["purchases"]), 11)
         self.assertEqual(self.client.post(self.run_url, json={"action": "add"}).status_code, 409)
         self.post("restart")
         draft = self.wait("draft")
+        self.assertEqual(
+            self.client.post(
+                self.run_url, json={"action": "increase_budget", "asset": "display"}
+            ).status_code,
+            409,
+        )
         self.assertEqual(sum(e.get("amount", 0) for e in draft["log"]), 120)
         self.assertEqual(draft["attempts"]["produce_asset/cover"], 2)
         self.assertEqual(draft["purchases"]["cover"], killed["purchases"]["cover"])

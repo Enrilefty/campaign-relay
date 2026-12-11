@@ -83,6 +83,7 @@ def sync(run_id):
             job["status"] = "interrupted"
             job["armed"] = False
             job["build_crash"] = False
+            job["edit_crash"] = False
             if job["log"][-1]["kind"] == "crash":
                 job["stop_cause"] = "lost_ack"
             else:
@@ -103,13 +104,15 @@ def launch(run_id):
                 and set(job["assets"]) == set(job["checked"])
                 else "recovering"
             )
-            if (
-                job.get("production")
-                and job.get("submitted") is None
-                and "publish_draft" in job["checkpoints"]
-            ):
+            additions = len(job.get("budget_additions", []))
+            published = f"publish_draft/{additions}" if additions else "publish_draft"
+            if job.get("production") and job.get("submitted") is None and published in job["checkpoints"]:
                 job["status"] = "draft"
-            ledger.event(job, f"Resuming {run_id} with {len(job['checkpoints'])} completed steps", "resume")
+            ledger.event(
+                job,
+                f"Resuming {run_id} with {len(job['checkpoints'])} completed steps",
+                "resume",
+            )
     with open(ledger.path_for(run_id, "worker.log"), "ab") as logfile:
         proc = subprocess.Popen(
             [sys.executable, "-X", "utf8", str(ROOT / "worker.py"), run_id],
@@ -196,7 +199,8 @@ def generate_edition(body: generator.Generate):
         return generator.generate(body)
     except Exception as exc:
         raise HTTPException(
-            503, "The campaign could not be generated. Try the number option or use the original."
+            503,
+            "The campaign could not be generated. Try the number option or use the original.",
         ) from exc
     finally:
         generating.release()
@@ -254,7 +258,9 @@ def create(body: NewRun):
             "document_version": 2,
             "production": spec,
             "purchases": {},
+            "budget_additions": [],
             "build_crash": bool(spec and spec["crash"]),
+            "edit_crash": False,
             "submitted": None,
             "id": run_id,
             "edition": edition,
@@ -282,7 +288,11 @@ def create(body: NewRun):
             "sealed": False,
         }
         with ledger.edit(run_id, state) as job:
-            ledger.event(job, "Production budget set" if spec else "Withdrawal request recorded", "info")
+            ledger.event(
+                job,
+                "Production budget set" if spec else "Withdrawal request recorded",
+                "info",
+            )
         return launch(run_id)
 
 
@@ -316,8 +326,60 @@ class Command(BaseModel):
     action: str
     brief: str = Field(default="", max_length=640)
     auto: bool = False
+    phase: str = ""
+    asset: str = ""
     selected: list[str] = Field(default_factory=list)
     review_version: int = Field(default=0, ge=0)
+
+
+def stage_failure(run_id, body):
+    with ledger.edit(run_id) as job:
+        status = job["status"]
+        enabled = body.auto
+        if (
+            body.phase == "production"
+            and job.get("production")
+            and job["submitted"] is None
+            and status in ("building", "recovering")
+        ):
+            target = max(1, len(job["production"]["keys"]) - 1)
+            if enabled and len(job["purchases"]) >= target:
+                raise HTTPException(409, "Production already passed that save point.")
+            job["build_crash"] = enabled
+        elif (
+            body.phase == "edits"
+            and status in ("scanning", "review", "repairing")
+            and not job["sealed"]
+            and job["decision"] != "cancel"
+            and body.review_version == job.get("review_version", 0)
+        ):
+            if job["decision"] == "approve":
+                left = len(job["approved"]) - len(job["receipts"])
+                if enabled and left < 1:
+                    raise HTTPException(409, "All approved edits are already saved.")
+                job["armed"] = enabled
+                job["stop_remaining"] = int(left > 1) if enabled else None
+            job["edit_crash"] = enabled
+        else:
+            raise HTTPException(409, "That stage has finished. Refresh to see the current step.")
+        label = "Failure scheduled" if enabled else "Scheduled failure cancelled"
+        ledger.event(job, f"{label} · {body.phase}", "info")
+    return job
+
+
+def increase_budget(run_id, asset):
+    with ledger.edit(run_id) as job:
+        if (
+            not job.get("production")
+            or job.get("submitted") is not None
+            or job["status"] not in ("building", "draft", "interrupted", "recovering")
+        ):
+            raise HTTPException(409, "Add assets before submitting the campaign for review.")
+        try:
+            production.increase_budget(job, asset)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+    return job
 
 
 def edit_request(run_id, body):
@@ -368,6 +430,10 @@ def control(run_id: str, body: Command):
     with lock:
         job = sync(run_id)
         action = body.action
+        if action == "stage_failure":
+            return stage_failure(run_id, body)
+        if action == "increase_budget":
+            return increase_budget(run_id, body.asset)
         if action in ("pause", "resume"):
             return edit_request(run_id, body)
         if job["status"] == "draft" and action in ("scan", "cancel"):
@@ -406,7 +472,9 @@ def control(run_id: str, body: Command):
             with ledger.edit(run_id) as job:
                 job["assets"].append("late")
                 ledger.event(
-                    job, "Partner ad added while offline · apply the same withdrawal if it matches", "change"
+                    job,
+                    "Partner ad added while offline · apply the same withdrawal if it matches",
+                    "change",
                 )
             return job
         if action in ("approve", "cancel") and job["status"] == "review":
@@ -424,7 +492,9 @@ def control(run_id: str, body: Command):
                 job["approved"] = selected
                 job["selected"] = selected.copy()
                 job["decision"] = action
-                job["armed"] = bool(body.auto and selected)
+                staged = bool(job.get("edit_crash") and selected)
+                job["armed"] = bool((body.auto or staged) and selected)
+                job["stop_remaining"] = int(len(selected) > 1) if staged else None
                 job["crash_at"] = "film" if "film" in selected else next(iter(selected), None)
                 job["status"] = "repairing"
                 job["step"] = "Applying decision"
@@ -475,7 +545,11 @@ def media(version: str, key: str, download: bool = False, duplicate: bool = Fals
             return Response(out.getvalue(), media_type="audio/wav")
     if not path.is_file():
         raise HTTPException(404, "No asset for this edition.")
-    return FileResponse(path, filename=path.name if download else None, headers={"Cache-Control": "no-cache"})
+    return FileResponse(
+        path,
+        filename=path.name if download else None,
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/api/runs/{run_id}/export")

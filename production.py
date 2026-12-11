@@ -23,11 +23,46 @@ def plan(request):
     return spec
 
 
+def initial_keys(job):
+    # Replaying the workflow must start with the exact original order.
+    keys = job["production"]["keys"]
+    return keys[: len(keys) - len(job.get("budget_additions", []))]
+
+
+def increase_budget(job, key):
+    spec = job["production"]
+    next_spec = list(studio.OUTPUTS[len(spec["keys"]) :])
+    if not next_spec or key != next_spec[0]:
+        raise ValueError("The budget or asset list changed. Check the next asset.")
+    old = spec["budget"]
+    spec["budget"] = min(old + spec["unit"], len(studio.OUTPUTS) * spec["unit"])
+    spec["keys"].append(key)
+    job["assets"].append(key)
+    job.setdefault("budget_additions", []).append(key)
+    if job.get("edition"):
+        job["edition"].update(keys=spec["keys"].copy(), budget=spec["budget"])
+    if job["status"] == "draft":
+        job.update(status="building", step="Adding " + media.asset_name(key, job["edition"]))
+    ledger.event(
+        job,
+        f"Demo budget increased from ${old} to ${spec['budget']} · {media.asset_name(key, job.get('edition'))} added",
+        "change",
+        asset=key,
+    )
+
+
 def record_api(run_id, kind, usage, started):
     with ledger.edit(run_id) as job:
         if not any(e.get("tool") == kind for e in job["log"]):
             msg = "Campaign concept and scripts written" if kind == "direct" else "Product artwork generated"
-            ledger.event(job, msg + " · " + usage["model"], "model", tool=kind, started=started, usage=usage)
+            ledger.event(
+                job,
+                msg + " · " + usage["model"],
+                "model",
+                tool=kind,
+                started=started,
+                usage=usage,
+            )
         job["step"] = "Creating product artwork" if kind == "direct" else "Recording campaign narration"
 
 
@@ -57,8 +92,15 @@ def design(run_id):
         cg.narrate(folder)
     ed["times"] = cg.timings(ed["scripts"], folder)
     with ledger.edit(run_id) as job:
+        # The presenter may have added assets while concept generation was in flight.
+        ed.update(keys=job["production"]["keys"].copy(), budget=job["production"]["budget"])
         job["edition"] = ed
-        ledger.event(job, "Narration recorded for " + ed["brand"], tool="synthesize_speech", started=started)
+        ledger.event(
+            job,
+            "Narration recorded for " + ed["brand"],
+            tool="synthesize_speech",
+            started=started,
+        )
     return ed["brand"]
 
 
@@ -94,10 +136,15 @@ def produce(run_id, key):
     with ledger.edit(run_id) as current:
         purchases = current["purchases"]
         new = key not in purchases
-        if key not in ed["keys"] or (len(purchases) + int(new)) * ed["unit"] > ed["budget"]:
+        spec = current["production"]
+        if key not in spec["keys"] or (len(purchases) + int(new)) * spec["unit"] > spec["budget"]:
             raise RuntimeError("Outside campaign budget")
         cost = ed["unit"] if new else 0
-        purchases[key] = {"sha": checksum, "amount": ed["unit"], "generation": current["generation"]}
+        purchases[key] = {
+            "sha": checksum,
+            "amount": ed["unit"],
+            "generation": current["generation"],
+        }
         ledger.event(
             current,
             f"{name} · ${cost} demo charge",
@@ -108,17 +155,24 @@ def produce(run_id, key):
             amount=cost,
             started=started,
         )
-        crash = current["build_crash"] and len(purchases) == len(ed["keys"]) - 1
+        crash = current["build_crash"] and len(purchases) == max(1, len(spec["keys"]) - 1)
         if crash:
             current["build_crash"] = False
-            ledger.event(current, "Worker stopped after the demo charge, before acknowledgement", "crash")
+            ledger.event(
+                current,
+                "Worker stopped after the demo charge, before acknowledgement",
+                "crash",
+            )
     if crash:
         os._exit(82)
     return checksum
 
 
-def publish_draft(run_id):
+def publish_draft(run_id, revision=0):
     with ledger.edit(run_id) as job:
+        if revision < len(job.get("budget_additions", [])):
+            # The extra assets arrive via durable events after the original batch.
+            return False
         ed = job["edition"]
         if set(job["purchases"]) != set(ed["keys"]):
             raise RuntimeError("Missing originals")
@@ -127,7 +181,12 @@ def publish_draft(run_id):
         job["brief"] = ed["brief"]
         job["status"] = "draft"
         job["step"] = "Ready for a withdrawal request"
-        ledger.event(job, "Campaign generated · waiting for a request", "ready", tool="publish_draft")
+        ledger.event(
+            job,
+            "Campaign generated · waiting for a request",
+            "ready",
+            tool="publish_draft",
+        )
     return True
 
 

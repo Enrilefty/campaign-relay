@@ -19,9 +19,16 @@ def production_playbook(keys):
     yield ("design", "")
     for key in keys:
         yield ("produce_asset", key)
-    yield ("publish_draft", "")
-    if not (yield ("brief", "")):
-        return "cancelled"
+    revision = 0
+    while True:
+        yield ("publish_draft", str(revision) if revision else "")
+        choice = yield ("brief", revision)
+        if not isinstance(choice, dict):
+            if not choice:
+                return "cancelled"
+            break
+        yield ("produce_asset", choice["asset"])
+        revision += 1
     return (yield from playbook())
 
 
@@ -59,12 +66,23 @@ def decision_event(version):
     return f"decision-{version}" if version else "decision"
 
 
+def brief_event(version):
+    return f"brief-{version}" if version else "brief"
+
+
+def brief_choice(job, version):
+    additions = job.get("budget_additions", [])
+    if version < len(additions):
+        return {"asset": additions[version]}
+    return job["submitted"]
+
+
 def orchestrate(ctx, run_id, steps):
     item = next(steps)
     while True:
         action, arg = item
         if action == "brief":
-            answer = yield ctx.wait_for_external_event("brief")
+            answer = yield ctx.wait_for_external_event(brief_event(arg))
         elif action == "approval":
             answer = yield ctx.wait_for_external_event(decision_event(arg))
         else:
@@ -85,7 +103,11 @@ def refresh_review(run_id):
     ):
         return
     with ledger.edit(run_id) as job:
-        if job["decision"] != "pending" or job["status"] not in ("review", "recovering", "scanning"):
+        if job["decision"] != "pending" or job["status"] not in (
+            "review",
+            "recovering",
+            "scanning",
+        ):
             return
         job["status"] = "scanning"
         job["step"] = "Reviewing partner ad before approval"
@@ -201,10 +223,21 @@ def apply_edit(run_id, key):
             sha=checksum,
             started=started,
         )
-        crash = current["armed"] and key == current["crash_at"]
+        # Use the count from the receipt transaction, including the edit just saved.
+        remaining = len(current["approved"]) - len(current["receipts"])
+        crash = current["armed"] and (
+            remaining == current["stop_remaining"]
+            if current.get("stop_remaining") is not None
+            else key == current["crash_at"]
+        )
         if crash:
             current["armed"] = False
-            ledger.event(current, "Worker killed between file commit and acknowledgement", "crash")
+            current["edit_crash"] = False
+            ledger.event(
+                current,
+                "Worker killed between file commit and acknowledgement",
+                "crash",
+            )
     if crash:
         os._exit(82)
     return checksum
@@ -242,7 +275,11 @@ def verify(run_id):
 
 def perform(run_id, action, arg):
     step = action + ("/" + arg if arg else "")
-    name = asset_name(arg, ledger.get(run_id).get("edition")) if arg and action != "rescan" else ""
+    name = (
+        asset_name(arg, ledger.get(run_id).get("edition"))
+        if action in ("produce_asset", "apply_edit")
+        else ""
+    )
     label = {
         "design": "Writing campaign and scripts",
         "produce_asset": "Producing " + name,
@@ -265,7 +302,12 @@ def perform(run_id, action, arg):
             else "repairing"
         )
         attempt = job["attempts"][step] = job["attempts"].get(step, 0) + 1
-        ledger.event(job, label + (f" · attempt {attempt}" if attempt > 1 else ""), "start", tool=step)
+        ledger.event(
+            job,
+            label + (f" · attempt {attempt}" if attempt > 1 else ""),
+            "start",
+            tool=step,
+        )
         if action == "check_additions":
             job["sealed"] = True
     if action == "design":
@@ -273,7 +315,7 @@ def perform(run_id, action, arg):
     elif action == "produce_asset":
         value = production.produce(run_id, arg)
     elif action == "publish_draft":
-        value = production.publish_draft(run_id)
+        value = production.publish_draft(run_id, int(arg or 0))
     elif action == "apply_edit":
         value = apply_edit(run_id, arg)
     elif action == "verify_exports":
@@ -294,15 +336,14 @@ def activity(action):
 
 
 def local(run_id):
-    spec = ledger.get(run_id).get("production")
-    steps = production_playbook(spec["keys"]) if spec else playbook()
+    job = ledger.get(run_id)
+    steps = production_playbook(production.initial_keys(job)) if job.get("production") else playbook()
     stage = next(steps)
     while True:
         action, arg = stage
         if action == "brief":
-            while ledger.get(run_id)["submitted"] is None:
+            while (value := brief_choice(ledger.get(run_id), arg)) is None:
                 time.sleep(0.15)
-            value = ledger.get(run_id)["submitted"]
         elif action == "approval":
             while True:
                 state = ledger.get(run_id)
@@ -347,25 +388,42 @@ def cloud(run_id):
             spec = ledger.get(run_id).get("production")
             if spec:
                 client.schedule_new_workflow(
-                    produce_and_review, input={"id": run_id, "keys": spec["keys"]}, instance_id=run_id
+                    produce_and_review,
+                    input={
+                        "id": run_id,
+                        "keys": production.initial_keys(ledger.get(run_id)),
+                    },
+                    instance_id=run_id,
                 )
             else:
                 client.schedule_new_workflow(withdraw_claim, input=run_id, instance_id=run_id)
         with ledger.edit(run_id) as job:
             job["scheduled"] = True
-            ledger.event(job, "Diagrid · " + ("reconnected to " if prior else "scheduled ") + run_id, "cloud")
+            ledger.event(
+                job,
+                "Diagrid · " + ("reconnected to " if prior else "scheduled ") + run_id,
+                "cloud",
+            )
         sent = False
         while True:
             state = ledger.get(run_id)
-            if state.get("submitted") is not None and not state.get("brief_sent"):
-                client.raise_workflow_event(run_id, "brief", data=state["submitted"])
-                with ledger.edit(run_id) as job:
-                    job["brief_sent"] = True
+            if state.get("production") and not state.get("brief_sent"):
+                revision = state.get("budget_sent", 0)
+                choice = brief_choice(state, revision)
+                if choice is not None:
+                    client.raise_workflow_event(run_id, brief_event(revision), data=choice)
+                    with ledger.edit(run_id) as job:
+                        if isinstance(choice, dict):
+                            job["budget_sent"] = revision + 1
+                        else:
+                            job["brief_sent"] = True
             version = state.get("review_version", 0)
             sent_version = state.get("sent_version", 0)
             if sent_version < version:
                 client.raise_workflow_event(
-                    run_id, decision_event(sent_version), data={"rescan": sent_version + 1}
+                    run_id,
+                    decision_event(sent_version),
+                    data={"rescan": sent_version + 1},
                 )
                 with ledger.edit(run_id) as job:
                     job["sent_version"] = sent_version + 1
