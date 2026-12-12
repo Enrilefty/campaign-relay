@@ -145,7 +145,7 @@ function labelFor(k) {
     return ['work', 'LoaderCircle', 'Editing']
   if (match(k)) {
     if (
-      (run.status === 'review' && !selected.has(k)) ||
+      (run.decision === 'pending' && !selected.has(k)) ||
       (run.decision === 'approve' && !run.selected.includes(k))
     )
       return ['neutral', 'Minus', 'Skipped']
@@ -160,24 +160,49 @@ function badge(k) {
 
 const producing = () => !!(run?.production && run.submitted == null && !finished.includes(run.status))
 const building = () => producing() && run.status !== 'draft'
+const budget = () => run?.production || run?.extension
+const lastAddition = () => run?.review_events?.at(-1)?.asset
+const creating = (key) => key !== 'late' && lastAddition() === key && !run.purchases[key]
+function nextAsset(spec) {
+  return {
+    extra: campaign.outputs[spec.keys.length],
+    increase: Math.min(spec.unit, campaign.outputs.length * spec.unit - spec.budget),
+  }
+}
+function reviewAdditions() {
+  if (run?.status !== 'review' || unchecked().length) return ''
+  const spec = budget()
+  const { extra, increase } = spec ? nextAsset(spec) : {}
+  const paid = extra && increase > 0
+    ? `<div>${button('increase_budget', `Add asset · +$${increase}`, 'Plus', 'soft', `data-id="${extra}"`)}
+        <span>Create <b>${escape(asset(extra).name)}</b> · $${spec.budget + increase} demo budget</span></div>`
+    : ''
+  const partner = presenter && !run.assets.includes('late')
+    ? `<div>${button('add', 'Add partner ad', 'FilePlus2', 'soft')}
+        <span>Import a sample reseller ad · $0</span></div>`
+    : ''
+  if (!partner && !spec) return ''
+  return `<section class="reviewAdditions" aria-label="Add to review">${paid || (spec ? `<span>All ${campaign.outputs.length} campaign formats included</span>` : '')}${partner}
+    ${paid || partner ? '<span>Only the new file gets scanned.</span>' : ''}</section>`
+}
 const theme = () => {
   const colors = edition()?.colors
   return colors ? `style="--accent:${colors[0]};--dark:${colors[1]};--paper:${colors[2]}"` : ''
 }
 function spendPanel() {
-  if (!run?.production) return ''
-  const spec = run.production
+  const spec = budget()
+  if (!spec) return ''
   const payments = Object.values(run.purchases)
-  const spent = sum(payments.map((p) => p.amount))
+  const existing = spec.existing || 0
+  const spent = existing * spec.unit + sum(payments.map((p) => p.amount))
   const firstStop = run.log.find((e) => e.kind === 'crash')?.generation || 0
   const preserved = payments.filter((p) => p.generation <= firstStop)
   const kept = sum(preserved.map((p) => p.amount))
   const recovered = run.log.filter((e) => e.kind === 'saved')
-  const actual = sum(run.log.filter((e) => e.kind === 'purchase').map((e) => e.amount))
+  const actual = existing * spec.unit + sum(run.log.filter((e) => e.kind === 'purchase').map((e) => e.amount))
   const pct = (100 * spent) / spec.budget
   const short = !producing() && tab !== 'trace'
-  const extra = campaign.outputs[spec.keys.length]
-  const increase = Math.min(spec.unit, campaign.outputs.length * spec.unit - spec.budget)
+  const { extra, increase } = nextAsset(spec)
   const upgrade =
     producing() && extra && increase > 0
       ? `<div class="budgetUpgrade">
@@ -196,10 +221,11 @@ function spendPanel() {
     summary +
     `<div class="spend" title="Illustrative production charges only. Model usage is separate.">
    <div><small>Demo budget</small><strong>$${spec.budget}</strong></div>
-   <div class="progress"><small>${payments.length} of ${spec.keys.length} originals · $${spec.unit} each</small><div><i style="width:${pct}%"></i></div></div>
+   <div class="progress"><small>${existing + payments.length} of ${spec.keys.length} originals · $${spec.unit} each</small><div><i style="width:${pct}%"></i></div></div>
    <div><small>Spent</small><strong>$${spent}</strong></div>
    <div><small>Remaining</small><strong>$${spec.budget - spent}</strong></div>
    <div class="ok"><small>${kept ? 'Kept at first stop' : 'Duplicate charges'}</small><strong>$${kept || actual - spent}</strong></div>
+   ${existing ? `<p>${icon('ShieldCheck', 15)} $${existing * spec.unit} carried over from the original campaign · $${spent - existing * spec.unit} added this review</p>` : ''}
    ${recovered.length ? `<p>${icon('ShieldCheck', 15)} ${escape(asset(recovered.at(-1).asset).name)} verified on retry · $0 extra · $${actual - spent} duplicate charges</p>` : ''}
    ${upgrade}
    </div>`
@@ -352,6 +378,8 @@ function actionPanel() {
     summary = 'Checking new arrivals before approval'
   } else if (status === 'review') {
     summary = reviewSummary()
+    const added = run.last_scan?.length === 1 && run.last_scan[0] === lastAddition() && lastAddition()
+    if (added) summary = `${asset(added).name} ${match(added) ? 'flagged' : 'clear'} · ${summary}`
     controls =
       failureButton('edits') +
       pause +
@@ -370,6 +398,8 @@ function actionPanel() {
         : selected.size
           ? 'Only selected assets will change. You can come back to approve later.'
           : 'No edits selected. The originals will stay unchanged.'
+    if (added && !(presenter && run.edit_crash && selected.size))
+      note = `Scanned 1 new file. Kept ${run.checked.length - 1} previous results and your selections.`
   } else if (active.includes(status)) {
     const canPause = status === 'scanning' && run.decision === 'pending'
     const canStage = !run.sealed && (canPause || (status === 'repairing' && run.decision === 'approve'))
@@ -385,6 +415,11 @@ function actionPanel() {
       note = canPause
         ? 'Failure staged for the approved edits. The scan will finish normally.'
         : `Failure staged · ${revised().length} of ${run.approved.length} edits saved`
+    if (canPause && lastAddition()) {
+      const key = lastAddition()
+      summary = `${creating(key) ? 'Creating' : 'Scanning'} ${asset(key).name}`
+      note = `Only the new file needs a scan. Your ${run.checked.length} previous results are saved.`
+    }
   } else if (status === 'interrupted') {
     const incoming = run.assets.includes('late') && !run.checked.includes('late')
     summary = presenter ? 'Worker interrupted' : 'Work interrupted'
@@ -475,11 +510,13 @@ const assetNotes = {
   film: 'Narrated launch video',
   spot: 'Audio ad for a podcast',
   poster: 'Square feed graphic',
-  late: 'Added during the interruption',
+  late: 'Sample ad from a reseller',
   post: 'Social launch copy',
 }
 function card(k) {
   const item = asset(k)
+  if (creating(k))
+    return `<article class="card"><div class="pendingArt">${icon('LoaderCircle', 22)} Creating ${escape(item.name)}</div></article>`
   const title = run && k === 'spot' ? 'Sponsor read' : item.name
   const check = run?.status === 'review' && match(k)
   const checked = check && selected.has(k)
@@ -550,7 +587,7 @@ function graph() {
     <div class="graph"><div class="rootNode">${icon('ScanSearch', 22)}<small>WITHDRAWAL</small><b>${escape(run?.topic || 'Claim under review')}</b><p>${escape(run?.brief || brief)}</p></div>
     <div class="branches">${keys
       .map(
-        (k) => `<button data-do="open" data-id="${k}" class="branch ${match(k) ? 'affects' : ''}">
+        (k) => `<button data-do="open" data-id="${k}" ${creating(k) ? 'disabled' : ''} class="branch ${match(k) ? 'affects' : ''}">
       ${icon(glyph[k] || 'Image')}<b>${asset(k).name}</b><span>${escape(match(k)?.evidence[0]?.text || asset(k).parts[0])}</span>${badge(k)}</button>`,
       )
       .join('')}</div></div>`
@@ -687,7 +724,7 @@ function paint() {
   const content = { map: graph, trace, assets: library }
   app.innerHTML =
     topbar() +
-    `<main class="wrap" ${theme()}>${titleBlock()}${spendPanel()}${actionPanel()}${content[tab]()}</main>`
+    `<main class="wrap" ${theme()}>${titleBlock()}${spendPanel()}${reviewAdditions()}${actionPanel()}${content[tab]()}</main>`
   if ($('#brief')) resizeInput()
   if ($('#revisedBrief')) {
     syncResume()
@@ -778,6 +815,7 @@ function showDocument(view) {
   dialog.scrollTop = 0
 }
 function detail(k) {
+  if (creating(k)) return toast('This asset is still being created.')
   showingId = k
   const comparison = !!receipt(k)
   const finding = match(k)
@@ -868,10 +906,11 @@ function update(job) {
   if (isNew || job.generation !== old.generation) selectedPair = null
   if (isNew || old?.review_version !== job.review_version || (!old?.checked.length && job.checked.length))
     selected = restoreSelection(job)
-  else if (job.status === 'review') {
+  else if (job.decision === 'pending') {
     for (const key of Object.keys(job.plan)) if (!old.plan[key]) selected.add(key)
   }
   lastRevision = job.revision
+  if (job.assets.length !== old?.assets.length) assetFilter = 'all'
   run = job
   if (job.status === 'draft' && old?.status !== 'draft') {
     if (!presenter || tab !== 'trace') tab = 'assets'
@@ -924,7 +963,9 @@ async function poll() {
 async function command(action) {
   const args = action === 'approve' ? { selected: [...selected] } : {}
   if (action === 'resume') args.brief = $('#revisedBrief').value.trim()
-  const next = await api('runs/' + run.id, { action, review_version: run.review_version || 0, ...args })
+  const next = await api('runs/' + run.id, {
+    action, review_version: run.review_version || 0, asset_count: run.assets.length, ...args,
+  })
   if (action === 'resume') {
     localStorage.removeItem(draftKey(run))
     assetFilter = 'all'
@@ -952,7 +993,7 @@ async function dispatch(action, id) {
     case 'increase_budget': {
       const next = await api('runs/' + run.id, { action, asset: id })
       update(next)
-      toast(`Budget increased to $${next.production.budget} · ${asset(id).name} added`)
+      toast(`Budget increased to $${budget().budget} · ${asset(id).name} added`)
       break
     }
     case 'follow':
@@ -1038,6 +1079,7 @@ async function dispatch(action, id) {
       dialog.close()
       break
     case 'new':
+      generated = run?.edition ?? null
       if (run?.edition?.brief) brief = run.edition.brief
       if (run?.production && !run.edition?.seconds && ['error', 'cancelled'].includes(run.status)) {
         generated = null

@@ -257,6 +257,7 @@ def create(body: NewRun):
         state = {
             "document_version": 2,
             "production": spec,
+            "extension": production.existing_budget(edition),
             "purchases": {},
             "budget_additions": [],
             "build_crash": bool(spec and spec["crash"]),
@@ -282,6 +283,7 @@ def create(body: NewRun):
             "selected": [],
             "decision": "pending",
             "review_version": 0,
+            "review_events": [],
             "hold": False,
             "armed": False,
             "scheduled": False,
@@ -330,6 +332,7 @@ class Command(BaseModel):
     asset: str = ""
     selected: list[str] = Field(default_factory=list)
     review_version: int = Field(default=0, ge=0)
+    asset_count: int | None = Field(default=None, ge=0)
 
 
 def stage_failure(run_id, body):
@@ -367,18 +370,33 @@ def stage_failure(run_id, body):
     return job
 
 
+def queue_review_asset(job, key):
+    # A separate event cursor preserves the brief version and reviewer choices.
+    job["review_events"] = ledger.review_events(job) + [{"asset": key}]
+    job.update(status="scanning", step="Checking the new asset")
+    ledger.event(job, "Queued only the new asset for review", "change", asset=key)
+
+
 def increase_budget(run_id, asset):
     with ledger.edit(run_id) as job:
-        if (
-            not job.get("production")
-            or job.get("submitted") is not None
-            or job["status"] not in ("building", "draft", "interrupted", "recovering")
-        ):
-            raise HTTPException(409, "Add assets before submitting the campaign for review.")
+        before_scan = (
+            job.get("production")
+            and job.get("submitted") is None
+            and job["status"] in ("building", "draft", "interrupted", "recovering")
+        )
+        reviewing = (
+            job["status"] == "review"
+            and job["decision"] == "pending"
+            and (job.get("production") or job.get("extension"))
+        )
+        if not (before_scan or reviewing):
+            raise HTTPException(409, "Add assets during production or while awaiting review approval.")
         try:
             production.increase_budget(job, asset)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
+        if reviewing:
+            queue_review_asset(job, asset)
     return job
 
 
@@ -410,6 +428,7 @@ def edit_request(run_id, body):
                 job.update(status="review", step="Waiting for approval")
                 ledger.event(job, "Brief unchanged · resumed with saved review results", "resume")
             else:
+                job["review_events"] = ledger.review_events(job) + [{"rescan": body.review_version + 1}]
                 job["review_version"] = body.review_version + 1
                 job.update(
                     brief=brief,
@@ -463,7 +482,7 @@ def control(run_id: str, body: Command):
             return launch(run_id)
         if (
             action == "add"
-            and job["status"] == "interrupted"
+            and job["status"] in ("interrupted", "review")
             and not job["sealed"]
             and "late" not in job["assets"]
             and (not job.get("production") or job.get("submitted"))
@@ -471,11 +490,14 @@ def control(run_id: str, body: Command):
             production.partner(job["edition"])
             with ledger.edit(run_id) as job:
                 job["assets"].append("late")
-                ledger.event(
-                    job,
-                    "Partner ad added while offline · apply the same withdrawal if it matches",
-                    "change",
-                )
+                if job["status"] == "review":
+                    queue_review_asset(job, "late")
+                else:
+                    ledger.event(
+                        job,
+                        "Partner ad added while offline · apply the same withdrawal if it matches",
+                        "change",
+                    )
             return job
         if action in ("approve", "cancel") and job["status"] == "review":
             with ledger.edit(run_id) as job:
@@ -485,6 +507,7 @@ def control(run_id: str, body: Command):
                     job["decision"] != "pending"
                     or job.get("hold")
                     or body.review_version != job.get("review_version", 0)
+                    or (body.asset_count is not None and body.asset_count != len(job["assets"]))
                     or not set(body.selected) <= set(job["plan"])
                 ):
                     raise HTTPException(409, "This decision is out of date.")

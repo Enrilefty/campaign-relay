@@ -40,8 +40,11 @@ def playbook():
         selected = yield ("approval", version)
         if not isinstance(selected, dict):
             break
-        version = selected["rescan"]
-        yield ("rescan", str(version))
+        version += 1
+        if "asset" in selected:
+            yield ("review_asset", selected["asset"])
+        else:
+            yield ("rescan", str(selected["rescan"]))
     if selected is None:
         return "cancelled"
     for asset in ORDER:
@@ -144,6 +147,7 @@ def scan(run_id, late, refresh=False):
         if not job.get("topic"):
             job["topic"] = result["topic"]
         job["checked"].extend(assets)
+        job["last_scan"] = assets
         job.setdefault("source_hashes", {}).update(sources)
         job["plan"].update(result["matches"])
         usage = result["usage"]
@@ -152,6 +156,7 @@ def scan(run_id, late, refresh=False):
             f"{usage['model']} reviewed {len(assets)} asset(s)"
             + (" including the partner ad" if "late" in assets else ""),
             "model",
+            assets=assets,
             usage=usage,
             tool="classify_claim",
             started=result["model_start"],
@@ -277,7 +282,7 @@ def perform(run_id, action, arg):
     step = action + ("/" + arg if arg else "")
     name = (
         asset_name(arg, ledger.get(run_id).get("edition"))
-        if action in ("produce_asset", "apply_edit")
+        if action in ("produce_asset", "apply_edit", "review_asset")
         else ""
     )
     label = {
@@ -285,6 +290,7 @@ def perform(run_id, action, arg):
         "produce_asset": "Producing " + name,
         "publish_draft": "Finalizing campaign",
         "review_campaign": "Scanning campaign",
+        "review_asset": "Checking only " + name,
         "rescan": "Checking the revised brief",
         "check_additions": "Checking for new assets",
         "verify_exports": "Verifying files",
@@ -298,7 +304,7 @@ def perform(run_id, action, arg):
             "building"
             if action in BUILD_STEPS
             else "scanning"
-            if action in ("review_campaign", "rescan")
+            if action in ("review_campaign", "rescan", "review_asset")
             else "repairing"
         )
         attempt = job["attempts"][step] = job["attempts"].get(step, 0) + 1
@@ -321,6 +327,8 @@ def perform(run_id, action, arg):
     elif action == "verify_exports":
         value = verify(run_id)
     else:
+        if action == "review_asset" and arg != "late":
+            production.produce_review_asset(run_id, arg)
         value = scan(run_id, action == "check_additions")
     with ledger.edit(run_id) as job:
         job["checkpoints"][step] = value
@@ -347,8 +355,9 @@ def local(run_id):
         elif action == "approval":
             while True:
                 state = ledger.get(run_id)
-                if state.get("review_version", 0) > arg:
-                    value = {"rescan": arg + 1}
+                events = ledger.review_events(state)
+                if arg < len(events):
+                    value = events[arg]
                     break
                 if state["decision"] != "pending":
                     value = None if state["decision"] == "cancel" else state["approved"]
@@ -372,6 +381,7 @@ def cloud(run_id):
     for name in (
         *BUILD_STEPS,
         "review_campaign",
+        "review_asset",
         "rescan",
         "apply_edit",
         "check_additions",
@@ -417,13 +427,14 @@ def cloud(run_id):
                             job["budget_sent"] = revision + 1
                         else:
                             job["brief_sent"] = True
-            version = state.get("review_version", 0)
+            events = ledger.review_events(state)
+            version = len(events)
             sent_version = state.get("sent_version", 0)
             if sent_version < version:
                 client.raise_workflow_event(
                     run_id,
                     decision_event(sent_version),
-                    data={"rescan": sent_version + 1},
+                    data=events[sent_version],
                 )
                 with ledger.edit(run_id) as job:
                     job["sent_version"] = sent_version + 1

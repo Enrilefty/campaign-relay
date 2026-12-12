@@ -41,7 +41,17 @@ def history():
     ]
 
 
+def review_events(job):
+    # Older workflows recorded only the number of brief changes.
+    if "review_events" in job:
+        return job["review_events"]
+    return [{"rescan": n + 1} for n in range(job.get("review_version", 0))]
+
+
 def review_key(job):
+    events = review_events(job)
+    if events and "asset" in events[-1]:
+        return "review_asset/" + events[-1]["asset"]
     version = job.get("review_version", 0)
     return f"rescan/{version}" if version else "review_campaign"
 

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import time
 import uuid
 
@@ -25,12 +26,25 @@ def plan(request):
 
 def initial_keys(job):
     # Replaying the workflow must start with the exact original order.
-    keys = job["production"]["keys"]
-    return keys[: len(keys) - len(job.get("budget_additions", []))]
+    added = set(job.get("budget_additions", []))
+    added.update(event.get("asset") for event in ledger.review_events(job))
+    return [key for key in job["production"]["keys"] if key not in added]
+
+
+def existing_budget(edition):
+    """Carry forward the cost of existing originals without billing them again."""
+    if not edition or not edition.get("brand") or not edition.get("unit"):
+        return None
+    return {
+        "keys": edition["keys"].copy(),
+        "budget": edition["budget"],
+        "unit": edition["unit"],
+        "existing": len(edition["keys"]),
+    }
 
 
 def increase_budget(job, key):
-    spec = job["production"]
+    spec = job.get("production") or job["extension"]
     next_spec = list(studio.OUTPUTS[len(spec["keys"]) :])
     if not next_spec or key != next_spec[0]:
         raise ValueError("The budget or asset list changed. Check the next asset.")
@@ -38,7 +52,8 @@ def increase_budget(job, key):
     spec["budget"] = min(old + spec["unit"], len(studio.OUTPUTS) * spec["unit"])
     spec["keys"].append(key)
     job["assets"].append(key)
-    job.setdefault("budget_additions", []).append(key)
+    if job["status"] != "review":
+        job.setdefault("budget_additions", []).append(key)
     if job.get("edition"):
         job["edition"].update(keys=spec["keys"].copy(), budget=spec["budget"])
     if job["status"] == "draft":
@@ -104,6 +119,21 @@ def design(run_id):
     return ed["brand"]
 
 
+def produce_review_asset(run_id, key):
+    job = ledger.get(run_id)
+    ed = job["edition"]
+    if job.get("extension") and not job["extension"].get("id"):
+        # A new review of an existing campaign owns its additions. Keep the
+        # prior run's manifest and media immutable, even if this run is retried.
+        fork = "gen-" + run_id.removeprefix("otr-")
+        shutil.copytree(media.originals(ed), media.originals({"id": fork}), dirs_exist_ok=True)
+        with ledger.edit(run_id) as current:
+            current["extension"]["id"] = current["edition"]["id"] = fork
+        ed["id"] = fork
+    produce(run_id, key)
+    studio.save_json(media.originals(ed) / "campaign.json", ed)
+
+
 def produce(run_id, key):
     started = time.time()
     job = ledger.get(run_id)
@@ -136,8 +166,9 @@ def produce(run_id, key):
     with ledger.edit(run_id) as current:
         purchases = current["purchases"]
         new = key not in purchases
-        spec = current["production"]
-        if key not in spec["keys"] or (len(purchases) + int(new)) * spec["unit"] > spec["budget"]:
+        spec = current.get("production") or current["extension"]
+        count = spec.get("existing", 0) + len(purchases) + int(new)
+        if key not in spec["keys"] or count * spec["unit"] > spec["budget"]:
             raise RuntimeError("Outside campaign budget")
         cost = ed["unit"] if new else 0
         purchases[key] = {

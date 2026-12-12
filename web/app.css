@@ -2380,6 +2380,47 @@ h1 {
 .budgetLine:hover {
   color: white;
 }
+.reviewAdditions,
+.reviewAdditions > div,
+.pendingArt {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.reviewAdditions {
+  column-gap: 24px;
+  padding: 2px 0 16px;
+}
+.reviewAdditions > span:last-child {
+  margin-left: auto;
+}
+.reviewAdditions b {
+  color: var(--ink);
+}
+.reviewAdditions [data-do='increase_budget'] {
+  color: var(--green);
+  border-color: #73ebb540;
+}
+.pendingArt {
+  justify-content: center;
+  min-height: 150px;
+  grid-column: 1 / -1;
+}
+@media (max-width: 720px) {
+  .reviewAdditions > div {
+    width: 100%;
+    flex-wrap: nowrap;
+  }
+  .reviewAdditions button {
+    flex: 0 0 154px;
+  }
+  .reviewAdditions > span:last-child {
+    margin-left: 0;
+  }
+}
 .runMeta button:first-child {
   white-space: normal;
   display: flex;

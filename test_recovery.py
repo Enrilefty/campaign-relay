@@ -302,6 +302,10 @@ class RecoveryTest(TestCase):
             extra_headlines=["Coffee at home"] * 6,
             keep="24 hours",
             claim="24 cups",
+            poster=media.COPY["poster"][0],
+            partner=media.COPY["late"][0],
+            email=media.COPY["email"][0],
+            site=media.COPY["site"][0],
         )
         studio.save_json(
             folder / "concept.json",
@@ -366,6 +370,67 @@ class RecoveryTest(TestCase):
             self.client.post(self.run_url, json={"action": "increase_budget", "asset": "story"}).status_code,
             409,
         )
+
+    @skipUnless(campaign_generator.available(), "Run setup_voice.py to exercise generation.")
+    def test_add_during_review_and_reopen(self):
+        self.start_cached_production(20, False)
+        self.wait("draft")
+        with ledger.edit(self.run_id) as job:
+            job["astra"] = False
+        self.post("scan", brief=media.BRIEF)
+        first = self.wait("review")
+        self.post("increase_budget", asset="poster")
+        poster = self.wait("review")
+        self.assertIn("poster", poster["plan"])
+        self.assertEqual(poster["production"]["budget"], 30)
+        self.assertEqual(production.initial_keys(poster), first["assets"])
+        self.assertEqual(poster["generation"], first["generation"])
+        self.assertEqual(
+            self.client.post(self.run_url, json={"action": "approve", "asset_count": 2}).status_code, 409
+        )
+        self.post("add")
+        ad = self.wait("review")
+        self.assertIn("late", ad["plan"])
+        self.assertEqual(ad["purchases"], poster["purchases"])
+        self.assertEqual(ad["plan"]["poster"], poster["plan"]["poster"])
+        self.assertEqual(self.client.post(self.run_url, json={"action": "add"}).status_code, 409)
+        self.post("increase_budget", asset="email")
+        email = self.wait("review")
+        self.assertNotIn("email", email["plan"])
+        self.assertEqual(email["generation"], first["generation"])
+        self.assertEqual(email["review_version"], 0)
+        self.assertEqual(
+            [e["assets"] for e in email["log"] if e.get("tool") == "classify_claim"],
+            [first["assets"], ["poster"], ["late"], ["email"]],
+        )
+        self.post("interrupt")
+        self.post("restart")
+        self.wait("review")
+        self.post("approve", selected=["poster"])
+        done = self.wait("done")
+        self.assertEqual(list(done["receipts"]), ["poster"])
+        self.assertEqual(sum(e.get("amount", 0) for e in done["log"]), 40)
+        self.assertEqual(done["attempts"]["review_campaign"], 1)
+        self.assertEqual(done["attempts"]["review_asset/poster"], 1)
+        self.assertEqual(len(done["verified_files"]), 5)
+        original = done["edition"]["id"]
+        self.begin(edition_id=original)
+        self.post("pause")
+        self.post("resume", brief="Remove references to our ten integrations.")
+        self.wait("review")
+        self.post("increase_budget", asset="site", review_version=1)
+        fork = self.wait("review")
+        self.assertNotEqual(original, fork["edition"]["id"])
+        self.assertEqual(media.load_edition(original)["budget"], 40)
+        self.assertEqual(media.load_edition(fork["edition"]["id"])["budget"], 50)
+        self.assertEqual(list(fork["purchases"]), ["site"])
+        self.assertEqual(fork["review_events"], [{"rescan": 1}, {"asset": "site"}])
+        self.assertEqual(
+            [e["assets"] for e in fork["log"] if e.get("tool") == "classify_claim"][-1], ["site"]
+        )
+        self.post("approve", selected=[], review_version=1)
+        self.assertEqual(len(self.wait("done")["verified_files"]), 5)
+        self.assertEqual(self.client.get(self.run_url + "/export").status_code, 200)
 
     @skipUnless(campaign_generator.available(), "Run setup_voice.py to exercise generation.")
     def test_production_retry_preserves_budget(self):
