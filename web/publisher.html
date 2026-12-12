@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Publisher · Campaign Relay</title>
+    <link rel="icon" href="/static/mark.svg" />
+    <link rel="stylesheet" href="/static/publisher.css" />
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <div class="brand"><img src="/static/mark.svg" alt="" />Campaign Relay <span>Publisher</span></div>
+        <nav>
+          <button id="composeTab" aria-pressed="true">Compose</button
+          ><button id="historyTab" aria-pressed="false">History</button>
+        </nav>
+        <button id="connect" class="outlined"></button>
+      </div>
+    </header>
+    <main>
+      <section id="compose">
+        <div class="titleRow">
+          <h1>New post</h1>
+          <div class="source">
+            <label for="run">Campaign</label
+            ><select id="run" aria-label="Completed campaign"></select>
+            <button id="reload" title="Reload completed campaigns" aria-label="Reload campaigns"></button>
+          </div>
+        </div>
+        <p id="error" role="alert" hidden></p>
+        <div class="columns" hidden>
+          <section class="inputs">
+            <h2>Destination</h2>
+            <div class="networks">
+              <button data-service="instagram" aria-pressed="true"><i class="ig"></i>Instagram</button>
+              <button data-service="linkedin" aria-pressed="false">
+                <i class="li" aria-hidden="true">in</i>LinkedIn
+              </button>
+            </div>
+            <div id="account"></div>
+            <div class="line">
+              <h2>Creative</h2>
+              <span class="fine verified" id="verified"></span>
+            </div>
+            <div class="assets" id="assets"></div>
+            <div class="line">
+              <label for="caption" id="captionLabel">Caption</label><span id="count" class="fine"></span>
+            </div>
+            <textarea id="caption" rows="5" placeholder="Write the text for this post…"></textarea>
+            <div class="line" id="captionInfo">
+              <span id="hint" class="fine"></span><button id="restore" class="link">Reset text</button>
+            </div>
+            <div class="foot">
+              <button id="draft" class="outlined">Save to drafts</button>
+              <button id="review" class="primary">Review post</button>
+            </div>
+            <p class="fine small" id="safety"></p>
+          </section>
+          <section class="stage">
+            <div class="line">
+              <h2>Post preview</h2>
+              <span id="format" class="fine"></span>
+            </div>
+            <div id="preview"></div>
+            <p id="formatHint" class="fine small"></p>
+          </section>
+        </div>
+      </section>
+      <section id="history" hidden>
+        <div class="titleRow">
+          <h1>Delivery history</h1>
+          <button class="outlined" id="reloadHistory">Refresh list</button>
+        </div>
+        <div id="records"></div>
+      </section>
+    </main>
+    <dialog id="modal" aria-labelledby="dialogTitle">
+      <button id="close" aria-label="Close"></button>
+      <div id="body"></div>
+      <p role="alert" id="modalError" hidden></p>
+    </dialog>
+    <div id="notice" role="status" hidden></div>
+    <script type="module" src="/static/publisher.js"></script>
+  </body>
+</html>
